@@ -10,7 +10,7 @@
 // Nothing here reaches the network, and the same input always writes the
 // same bytes, so the grader's two runs agree byte for byte.
 
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -36,6 +36,20 @@ const DOSSIER_CAPS = {
 /** The largest dossier the gate accepts, in bytes. */
 const DOSSIER_LIMIT = 1572864;
 
+/** Make a copied tree writable, so it can be removed again: files the
+ * program copied out of the read-only repository are read-only, and a
+ * directory copied from it is read-only too. */
+function makeWritable(path: string): void {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink()) return;
+  if (stat.isDirectory()) {
+    for (const entry of readdirSync(path)) makeWritable(join(path, entry));
+    chmodSync(path, 0o755);
+  } else {
+    chmodSync(path, 0o644);
+  }
+}
+
 /** Copy one handed-in tree from the repository into the output directory. */
 function copyTree(name: string): void {
   const source = join(REPO_ROOT, name);
@@ -49,8 +63,15 @@ function copyTree(name: string): void {
 function handIn(): void {
   // Start clean: a stale file from an earlier run must never survive into
   // the entry, and rebuilding from scratch keeps the two grader runs equal.
-  rmSync(OUTPUT_DIR, { recursive: true, force: true });
+  // The output directory itself is a mount point the grader owns: this
+  // program can never remove, rename or chmod it, so clear only the
+  // entries inside it, never the directory itself.
   mkdirSync(OUTPUT_DIR, { recursive: true });
+  for (const entry of readdirSync(OUTPUT_DIR)) {
+    const target = join(OUTPUT_DIR, entry);
+    makeWritable(target);
+    rmSync(target, { recursive: true, force: true });
+  }
   for (const name of HANDED_IN) copyTree(name);
 
   const dossier = buildDossier(OUTPUT_DIR, DOSSIER_CAPS);
@@ -58,6 +79,9 @@ function handIn(): void {
     throw new Error(`dossier is ${dossier.length} bytes, over the ${DOSSIER_LIMIT} the gate allows`);
   }
   writeFileSync(join(OUTPUT_DIR, 'dossier.json'), dossier);
+  // The grader reads the output as another user: the dossier must be
+  // readable by anyone, whatever umask this process runs under.
+  chmodSync(join(OUTPUT_DIR, 'dossier.json'), 0o644);
   console.log(`handed in Striker's Cup to ${OUTPUT_DIR} (dossier.json: ${dossier.length} bytes)`);
 }
 
